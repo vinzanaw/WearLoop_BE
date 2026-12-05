@@ -6,6 +6,7 @@ import ordersRouter from './routes/orders/order.route';
 import userRouter from './routes/user/user.route';
 import reportsRouter from './routes/reports/report.route';
 import cors from 'cors';
+import adminRouter from './routes/admin/admin.route'
 
 const app = express();
 const port = 3000;
@@ -19,6 +20,7 @@ app.use("/api/v1/categories", categoriesRouter);
 app.use("/api/v1/orders", ordersRouter);
 app.use("/api/v1/user", userRouter);
 app.use("/api/v1/reports", reportsRouter);
+app.use("/api/v1/admin", adminRouter);
 
 app.get("/", (req, res) => {
     res.send("Hello Cantik!");
