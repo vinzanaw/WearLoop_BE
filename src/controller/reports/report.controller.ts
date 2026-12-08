@@ -6,7 +6,6 @@ import { AuthRequest } from "../../middleware/auth.middleware";
 
 export class ReportsController {
 
-    // Membuat laporan
     createReport = async (req: AuthRequest, res: Response) => {
         try {
             const reporterId = req.user!.id;
@@ -68,15 +67,26 @@ export class ReportsController {
     };
 
 
-    // Melihat laporan milik sendiri
+    // Melihat laporan milik sendiri (Pembeli/Penjual)
     getMyReports = async (req: AuthRequest, res: Response) => {
         try {
             const reporterId = req.user!.id;
 
-            const reports = await db.select()
-                .from(reportsTable)
-                .where(eq(reportsTable.reporterId, reporterId))
-                .orderBy(desc(reportsTable.createdAt));
+            const reports = await db.select({
+                id: reportsTable.id,
+                reporterId: reportsTable.reporterId,
+                reportedUserId: reportsTable.reportedUserId,
+                reportedUsername: usersTable.username, // Nama orang yang dilaporkan
+                description: reportsTable.description,
+                status: reportsTable.status,
+                adminNote: reportsTable.adminNote,
+                createdAt: reportsTable.createdAt,
+                updatedAt: reportsTable.updatedAt
+            })
+            .from(reportsTable)
+            .leftJoin(usersTable, eq(reportsTable.reportedUserId, usersTable.id))
+            .where(eq(reportsTable.reporterId, reporterId))
+            .orderBy(desc(reportsTable.createdAt));
 
             return res.status(200).json({
                 success: true,
@@ -95,22 +105,31 @@ export class ReportsController {
     // Admin melihat semua laporan
     getAllReports = async (req: AuthRequest, res: Response) => {
         try {
+            // Kita pakai alias karena tabel users dipanggil 2 kali (sebagai pelapor & terlaporkan)
+            const reporter = usersTable;
+            const reported = usersTable; 
+            
+            // Karena Drizzle butuh alias khusus kalau tabelnya sama, kita pakai sub-query atau raw SQL.
+            // Tapi biar gampang dan gak error, kita ambil manual aja pakai join dua kali dengan alias:
+            const { alias } = await import("drizzle-orm/mysql-core");
+            const reportedUser = alias(usersTable, "reported_user");
+            const reporterUser = alias(usersTable, "reporter_user");
+
             const reports = await db.select({
                 id: reportsTable.id,
                 reporterId: reportsTable.reporterId,
-                reporterName: usersTable.username,
+                reporterName: reporterUser.username,
                 reportedUserId: reportsTable.reportedUserId,
+                reportedUsername: reportedUser.username, // Nama target yang dilaporkan
                 description: reportsTable.description,
                 status: reportsTable.status,
                 adminNote: reportsTable.adminNote,
                 createdAt: reportsTable.createdAt
             })
-                .from(reportsTable)
-                .innerJoin(
-                    usersTable,
-                    eq(reportsTable.reporterId, usersTable.id)
-                )
-                .orderBy(desc(reportsTable.createdAt));
+            .from(reportsTable)
+            .leftJoin(reporterUser, eq(reportsTable.reporterId, reporterUser.id))
+            .leftJoin(reportedUser, eq(reportsTable.reportedUserId, reportedUser.id))
+            .orderBy(desc(reportsTable.createdAt));
 
             return res.status(200).json({
                 success: true,
@@ -138,10 +157,27 @@ export class ReportsController {
                 });
             }
 
-            const [report] = await db.select()
-                .from(reportsTable)
-                .where(eq(reportsTable.id, id))
-                .limit(1);
+            const { alias } = await import("drizzle-orm/mysql-core");
+            const reportedUser = alias(usersTable, "reported_user");
+            const reporterUser = alias(usersTable, "reporter_user");
+
+            const [report] = await db.select({
+                id: reportsTable.id,
+                reporterId: reportsTable.reporterId,
+                reporterName: reporterUser.username,
+                reportedUserId: reportsTable.reportedUserId,
+                reportedUsername: reportedUser.username, // Nama target
+                description: reportsTable.description,
+                status: reportsTable.status,
+                adminNote: reportsTable.adminNote,
+                createdAt: reportsTable.createdAt,
+                updatedAt: reportsTable.updatedAt
+            })
+            .from(reportsTable)
+            .leftJoin(reporterUser, eq(reportsTable.reporterId, reporterUser.id))
+            .leftJoin(reportedUser, eq(reportsTable.reportedUserId, reportedUser.id))
+            .where(eq(reportsTable.id, id))
+            .limit(1);
 
             if (!report) {
                 return res.status(404).json({

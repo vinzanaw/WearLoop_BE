@@ -5,6 +5,8 @@ import categoriesRouter from "./routes/categories/categories.route";
 import ordersRouter from './routes/orders/order.route';
 import userRouter from './routes/user/user.route';
 import reportsRouter from './routes/reports/report.route';
+import adminRouter from './routes/admin/admin.route';
+import paymentRouter from './routes/payment/payment.routes';
 import cors from 'cors';
 
 const app = express();
@@ -19,7 +21,9 @@ app.use("/api/v1/categories", categoriesRouter);
 app.use("/api/v1/orders", ordersRouter);
 app.use("/api/v1/user", userRouter);
 app.use("/api/v1/reports", reportsRouter);
-
+app.use("/api/v1/admin", adminRouter);
+app.use("/api/v1/payment", paymentRouter);
+    
 app.get("/", (req, res) => {
     res.send("Hello Cantik!");
 });
