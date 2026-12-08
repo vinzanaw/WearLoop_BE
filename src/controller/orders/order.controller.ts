@@ -347,33 +347,6 @@ export class OrderController {
       return res.status(500).json({ success: false, message: error.message });
     }
   };
-
-
-  // 9. AUTO SELESAI 2x24 JAM (KHUSUS UNTUK VERCEL CRON)
-  autoCompleteOrders = async (req: Request, res: Response) => {
-    try {
-      // Menghitung waktu 2 hari ke belakang (2 x 24 jam)
-      const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
-
-      const result = await db.update(ordersTable).set({ status: "Selesai" })
-        .where(and(
-          eq(ordersTable.status, "Dikirim"),
-          lte(ordersTable.deliveredAt, twoDaysAgo) // Mengecek kolom deliveredAt
-        ));
-
-      console.log(`[CRON] Auto-selesai berjalan. ${result[0].affectedRows} pesanan diselesaikan.`);
-      
-      // WAJIB: Kembalikan response JSON agar Vercel tidak hang
-      return res.status(200).json({ 
-        success: true, 
-        message: `Auto-complete berjalan. ${result[0].affectedRows} pesanan diselesaikan.` 
-      });
-      
-    } catch (error: any) {
-      console.error("[CRON] Gagal auto-selesai:", error.message);
-      return res.status(500).json({ success: false, message: error.message });
-    }
-  };
 }
 
 export default new OrderController();

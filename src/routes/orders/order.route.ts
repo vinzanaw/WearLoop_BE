@@ -5,11 +5,6 @@ import orderController from "../../controller/orders/order.controller";
 
 const router = Router();
 
-router.get(
-  "/auto-complete",
-  orderController.autoCompleteOrders
-);
-
 // ENDPOINT KHUSUS PEMBELI
 router.post(
   "/",
