@@ -28,6 +28,12 @@ app.get("/", (req, res) => {
     res.send("Hello Cantik!");
 });
 
-app.listen(port, () => {
-    console.log(`Server running on http://localhost:${port}`);
-});
+if (process.env.VERCEL !== '1') {
+    app.listen(port, () => {
+        console.log(`Server running on http://localhost:${port}`);
+    });
+} else {
+    console.log("Running on Vercel Serverless");
+}
+
+export default app;
