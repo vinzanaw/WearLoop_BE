@@ -72,7 +72,7 @@ export const ordersTable = mysqlTable("orders", {
   
   // Status & Waktu
   status: mysqlEnum("status", ORDER_STATUS).notNull().default("Menunggu"), 
-  deliveredAt: timestamp("delivered_at"), // <-- KUNCI FITUR AUTO-SELESAI (Diisi saat barang sampai/diserahkan)
+  deliveredAt: timestamp("delivered_at"),
   createdAt: timestamp("created_at").defaultNow(),
 });
 
