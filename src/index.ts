@@ -1,4 +1,4 @@
-import express from "express";
+import express, { Request, Response, NextFunction } from "express";
 import authRouter from "./routes/auth/auth.routes";
 import productsRouter from "./routes/products/products.route";
 import categoriesRouter from "./routes/categories/categories.route";
@@ -28,6 +28,21 @@ app.get("/", (req, res) => {
     res.send("Hello Cantik!");
 });
 
+app.use((err: any, req: Request, res: Response, next: NextFunction) => {
+    console.error("=== ERROR ASLI DARI SERVER ===");
+    console.error(err); 
+
+    const statusCode = err.status || err.statusCode || 500;
+
+    res.status(statusCode).json({
+        success: false,
+        message: err.message || "Terjadi kesalahan pada server",
+        error: err.name || "Internal Server Error"
+    });
+});
+
 app.listen(port, () => {
     console.log(`Server running on http://localhost:${port}`);
 });
+
+export default app;
