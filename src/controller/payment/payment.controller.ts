@@ -44,32 +44,42 @@ export class PaymentController {
       return false;
     }
 
-    // =========================================================
-    // 🔥 LOG DEBUGGING UNTUK MELIHAT PERBEDAAN SIGNATURE 🔥
-    // =========================================================
-    const rawString = body.order_id + body.status_code + body.gross_amount + serverKey;
-    
-    console.log("================ DEBUG SIGNATURE ================");
-    console.log("1. Panjang Server Key:", serverKey.length);
-    // Log ini akan menunjukkan jika ada spasi di ujung key
-    console.log("2. Raw String:", `"${rawString}"`); 
-    
-    const signature = createHash("sha512").update(rawString).digest("hex");
-    console.log("3. Hitungan Server :", signature);
-    console.log("4. Dari Midtrans   :", body.signature_key);
-    console.log("=================================================");
-    // =========================================================
-
     const receivedSignature = String(body.signature_key);
+    if (!/^[a-fA-F0-9]{128}$/.test(receivedSignature)) return false;
+    const receivedBuffer = Buffer.from(receivedSignature, "hex");
 
-    if (!/^[a-fA-F0-9]{128}$/.test(receivedSignature)) {
-      return false;
+    // =====================================================================
+    // SKENARIO 1: Format asli dari Midtrans (biasanya ada .00 di akhir)
+    // =====================================================================
+    const rawString1 = body.order_id + body.status_code + body.gross_amount + serverKey;
+    let signature1 = createHash("sha512").update(rawString1).digest("hex");
+    
+    console.log("Mencoba format 1 (dengan .00):", signature1 === receivedSignature ? "✅ COCOK" : "❌ BEDA");
+    if (signature1 === receivedSignature) return true;
+
+    // =====================================================================
+    // SKENARIO 2: Mengantisipasi bug Midtrans yang menghilangkan .00 saat hash
+    // =====================================================================
+    const grossAmountString = String(body.gross_amount);
+    if (grossAmountString.endsWith(".00")) {
+      const rawString2 = body.order_id + body.status_code + grossAmountString.replace(".00", "") + serverKey;
+      let signature2 = createHash("sha512").update(rawString2).digest("hex");
+      
+      console.log("Mencoba format 2 (tanpa .00):", signature2 === receivedSignature ? "✅ COCOK" : "❌ BEDA");
+      if (signature2 === receivedSignature) return true;
     }
 
-    const receivedBuffer = Buffer.from(receivedSignature, "hex");
-    const calculatedBuffer = Buffer.from(signature, "hex");
+    // =====================================================================
+    // SKENARIO 3: Mengubah format string ke float murni
+    // =====================================================================
+    const rawString3 = body.order_id + body.status_code + parseFloat(grossAmountString).toString() + serverKey;
+    let signature3 = createHash("sha512").update(rawString3).digest("hex");
+    
+    console.log("Mencoba format 3 (parseFloat):", signature3 === receivedSignature ? "✅ COCOK" : "❌ BEDA");
+    if (signature3 === receivedSignature) return true;
 
-    return timingSafeEqual(calculatedBuffer, receivedBuffer);
+    console.log("❌ SEMUA SKENARIO GAGAL. PASTIKAN SERVER KEY DI VERCEL SAMA DENGAN DI MIDTRANS.");
+    return false;
   }
 
   // WEBHOOK MIDTRANS
@@ -80,7 +90,6 @@ export class PaymentController {
       console.log("=== 🚀 WEBHOOK MIDTRANS MASUK ===");
       console.log("Order ID:", body?.order_id);
       console.log("Status Transaksi:", body?.transaction_status);
-      console.log("Server Key Terbaca?:", process.env.MIDTRANS_SERVER_KEY ? "✅ ADA" : "❌ KOSONG");
 
       // 0. PENGAMAN: Cek jika body kosong (mencegah Error 500)
       if (!body || !body.order_id) {
@@ -94,7 +103,6 @@ export class PaymentController {
 
       // 1. Verifikasi signature dari Midtrans
       if (!this.verifySignature(body)) {
-        console.log("❌ SIGNATURE TIDAK VALID (Cek Server Key atau format notif)");
         return res.status(401).json({
           success: false,
           message: "Signature Midtrans tidak valid",
@@ -123,7 +131,6 @@ export class PaymentController {
         .limit(1);
 
       if (!order) {
-        console.log(`❌ Order dengan ID ${payment.orderId} TIDAK DITEMUKAN di database.`);
         return res.status(404).json({
           success: false,
           message: "Pesanan tidak ditemukan",
