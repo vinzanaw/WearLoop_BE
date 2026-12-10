@@ -30,7 +30,8 @@ export class PaymentController {
   }
 
   private verifySignature(body: any): boolean {
-    const serverKey = process.env.MIDTRANS_SERVER_KEY;
+    // 1. TAMBAHKAN .trim() UNTUK MEMBUANG SPASI/ENTER TAK TERLIHAT
+    const serverKey = process.env.MIDTRANS_SERVER_KEY?.trim();
 
     if (
       !serverKey ||
@@ -44,39 +45,42 @@ export class PaymentController {
       return false;
     }
 
+    // 2. TAMPILKAN POTONGAN KEY UNTUK DICEK MANUAL
+    console.log("=========================================");
+    console.log("🔑 Key Awal :", serverKey.substring(0, 10));
+    console.log("🔑 Key Akhir:", serverKey.substring(serverKey.length - 5));
+    console.log("=========================================");
+
     const receivedSignature = String(body.signature_key);
     if (!/^[a-fA-F0-9]{128}$/.test(receivedSignature)) return false;
     const receivedBuffer = Buffer.from(receivedSignature, "hex");
 
-    // =====================================================================
     // SKENARIO 1: Format asli dari Midtrans (biasanya ada .00 di akhir)
-    // =====================================================================
     const rawString1 = body.order_id + body.status_code + body.gross_amount + serverKey;
     let signature1 = createHash("sha512").update(rawString1).digest("hex");
-    
-    console.log("Mencoba format 1 (dengan .00):", signature1 === receivedSignature ? "✅ COCOK" : "❌ BEDA");
-    if (signature1 === receivedSignature) return true;
+    if (signature1 === receivedSignature) {
+      console.log("✅ COCOK di Skenario 1 (dengan .00)");
+      return true;
+    }
 
-    // =====================================================================
     // SKENARIO 2: Mengantisipasi bug Midtrans yang menghilangkan .00 saat hash
-    // =====================================================================
     const grossAmountString = String(body.gross_amount);
     if (grossAmountString.endsWith(".00")) {
       const rawString2 = body.order_id + body.status_code + grossAmountString.replace(".00", "") + serverKey;
       let signature2 = createHash("sha512").update(rawString2).digest("hex");
-      
-      console.log("Mencoba format 2 (tanpa .00):", signature2 === receivedSignature ? "✅ COCOK" : "❌ BEDA");
-      if (signature2 === receivedSignature) return true;
+      if (signature2 === receivedSignature) {
+        console.log("✅ COCOK di Skenario 2 (tanpa .00)");
+        return true;
+      }
     }
 
-    // =====================================================================
     // SKENARIO 3: Mengubah format string ke float murni
-    // =====================================================================
     const rawString3 = body.order_id + body.status_code + parseFloat(grossAmountString).toString() + serverKey;
     let signature3 = createHash("sha512").update(rawString3).digest("hex");
-    
-    console.log("Mencoba format 3 (parseFloat):", signature3 === receivedSignature ? "✅ COCOK" : "❌ BEDA");
-    if (signature3 === receivedSignature) return true;
+    if (signature3 === receivedSignature) {
+      console.log("✅ COCOK di Skenario 3 (parseFloat)");
+      return true;
+    }
 
     console.log("❌ SEMUA SKENARIO GAGAL. PASTIKAN SERVER KEY DI VERCEL SAMA DENGAN DI MIDTRANS.");
     return false;
