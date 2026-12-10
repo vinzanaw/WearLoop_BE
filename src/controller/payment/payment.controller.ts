@@ -41,6 +41,7 @@ export class PaymentController {
 
     if (
       !serverKey ||
+      !body ||
       !body.order_id ||
       !body.status_code ||
       !body.gross_amount ||
@@ -74,6 +75,14 @@ export class PaymentController {
   handleWebhook = async (req: Request, res: Response) => {
     try {
       const body = req.body;
+
+      // 0. PENGAMAN: Cek jika body kosong (mencegah Error 500)
+      if (!body || !body.order_id) {
+        return res.status(400).json({
+          success: false,
+          message: "Bad Request: Body atau order_id tidak ditemukan",
+        });
+      }
 
       const {
         order_id,

@@ -10,7 +10,6 @@ import paymentRouter from './routes/payment/payment.routes';
 import cors from 'cors';
 
 const app = express();
-const port = 3000;
 
 app.use(cors());
 app.use(express.json());
@@ -39,10 +38,6 @@ app.use((err: any, req: Request, res: Response, next: NextFunction) => {
         message: err.message || "Terjadi kesalahan pada server",
         error: err.name || "Internal Server Error"
     });
-});
-
-app.listen(port, () => {
-    console.log(`Server running on http://localhost:${port}`);
 });
 
 export default app;
