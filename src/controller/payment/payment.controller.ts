@@ -10,15 +10,8 @@ export class PaymentController {
 
     if (paymentType === "bank_transfer") {
       const bank = body.va_numbers?.[0]?.bank || body.bank;
-
-      if (bank) {
-        return `${bank.toUpperCase()} Virtual Account`;
-      }
-
-      if (body.permata_va_number) {
-        return "Permata Virtual Account";
-      }
-
+      if (bank) return `${bank.toUpperCase()} Virtual Account`;
+      if (body.permata_va_number) return "Permata Virtual Account";
       return "Bank Transfer";
     }
 
@@ -51,14 +44,21 @@ export class PaymentController {
       return false;
     }
 
-    const signature = createHash("sha512")
-      .update(
-        body.order_id +
-        body.status_code +
-        body.gross_amount +
-        serverKey
-      )
-      .digest("hex");
+    // =========================================================
+    // 🔥 LOG DEBUGGING UNTUK MELIHAT PERBEDAAN SIGNATURE 🔥
+    // =========================================================
+    const rawString = body.order_id + body.status_code + body.gross_amount + serverKey;
+    
+    console.log("================ DEBUG SIGNATURE ================");
+    console.log("1. Panjang Server Key:", serverKey.length);
+    // Log ini akan menunjukkan jika ada spasi di ujung key
+    console.log("2. Raw String:", `"${rawString}"`); 
+    
+    const signature = createHash("sha512").update(rawString).digest("hex");
+    console.log("3. Hitungan Server :", signature);
+    console.log("4. Dari Midtrans   :", body.signature_key);
+    console.log("=================================================");
+    // =========================================================
 
     const receivedSignature = String(body.signature_key);
 
@@ -77,14 +77,10 @@ export class PaymentController {
     try {
       const body = req.body;
 
-      // ==========================================
-      // TAMBAHAN LOG UNTUK DEBUG DI VERCEL
-      // ==========================================
       console.log("=== 🚀 WEBHOOK MIDTRANS MASUK ===");
       console.log("Order ID:", body?.order_id);
       console.log("Status Transaksi:", body?.transaction_status);
       console.log("Server Key Terbaca?:", process.env.MIDTRANS_SERVER_KEY ? "✅ ADA" : "❌ KOSONG");
-      // ==========================================
 
       // 0. PENGAMAN: Cek jika body kosong (mencegah Error 500)
       if (!body || !body.order_id) {
@@ -94,11 +90,7 @@ export class PaymentController {
         });
       }
 
-      const {
-        order_id,
-        transaction_status,
-        fraud_status,
-      } = body;
+      const { order_id, transaction_status, fraud_status } = body;
 
       // 1. Verifikasi signature dari Midtrans
       if (!this.verifySignature(body)) {
@@ -177,9 +169,7 @@ export class PaymentController {
         .where(eq(paymentsTable.id, payment.id));
 
       // 7. Pembayaran berhasil
-      const isSuccess =
-        transaction_status === "settlement" ||
-        transaction_status === "capture";
+      const isSuccess = transaction_status === "settlement" || transaction_status === "capture";
 
       if (isSuccess) {
         if (fraud_status && fraud_status !== "accept") {
@@ -217,10 +207,7 @@ export class PaymentController {
       // 8. Pembayaran gagal atau kedaluwarsa
       if (["cancel", "deny", "expire"].includes(transaction_status)) {
         await db.transaction(async (tx) => {
-          const paymentStatus =
-            transaction_status === "expire"
-              ? "Kedaluwarsa"
-              : "Gagal";
+          const paymentStatus = transaction_status === "expire" ? "Kedaluwarsa" : "Gagal";
 
           await tx.update(paymentsTable)
             .set({
