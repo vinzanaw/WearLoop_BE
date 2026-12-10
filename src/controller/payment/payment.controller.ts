@@ -47,6 +47,7 @@ export class PaymentController {
       !body.gross_amount ||
       !body.signature_key
     ) {
+      console.log("❌ VERIFIKASI GAGAL: Ada data yang kosong (Server Key / Body / Signature)");
       return false;
     }
 
@@ -76,6 +77,15 @@ export class PaymentController {
     try {
       const body = req.body;
 
+      // ==========================================
+      // TAMBAHAN LOG UNTUK DEBUG DI VERCEL
+      // ==========================================
+      console.log("=== 🚀 WEBHOOK MIDTRANS MASUK ===");
+      console.log("Order ID:", body?.order_id);
+      console.log("Status Transaksi:", body?.transaction_status);
+      console.log("Server Key Terbaca?:", process.env.MIDTRANS_SERVER_KEY ? "✅ ADA" : "❌ KOSONG");
+      // ==========================================
+
       // 0. PENGAMAN: Cek jika body kosong (mencegah Error 500)
       if (!body || !body.order_id) {
         return res.status(400).json({
@@ -92,11 +102,13 @@ export class PaymentController {
 
       // 1. Verifikasi signature dari Midtrans
       if (!this.verifySignature(body)) {
+        console.log("❌ SIGNATURE TIDAK VALID (Cek Server Key atau format notif)");
         return res.status(401).json({
           success: false,
           message: "Signature Midtrans tidak valid",
         });
       }
+      console.log("✅ Signature Valid!");
 
       // 2. Cari pembayaran
       const [payment] = await db.select()
@@ -105,6 +117,7 @@ export class PaymentController {
         .limit(1);
 
       if (!payment) {
+        console.log(`❌ Payment dengan ref ${order_id} TIDAK DITEMUKAN di database.`);
         return res.status(404).json({
           success: false,
           message: "Pembayaran tidak ditemukan",
@@ -118,6 +131,7 @@ export class PaymentController {
         .limit(1);
 
       if (!order) {
+        console.log(`❌ Order dengan ID ${payment.orderId} TIDAK DITEMUKAN di database.`);
         return res.status(404).json({
           success: false,
           message: "Pesanan tidak ditemukan",
@@ -150,6 +164,7 @@ export class PaymentController {
         !Number.isFinite(notificationAmount) ||
         Math.round(notificationAmount) !== Math.round(savedAmount)
       ) {
+        console.log(`❌ Nominal tidak sesuai. Notif: ${notificationAmount}, DB: ${savedAmount}`);
         return res.status(400).json({
           success: false,
           message: "Nominal pembayaran tidak sesuai",
@@ -191,6 +206,7 @@ export class PaymentController {
             ));
         });
 
+        console.log("✅ SUKSES! Database berhasil diupdate: Lunas & Diproses");
         return res.status(200).json({
           success: true,
           message: "Pembayaran berhasil",
@@ -242,8 +258,7 @@ export class PaymentController {
       });
 
     } catch (error: any) {
-      console.error("Webhook Midtrans Error:", error);
-
+      console.error("❌ WEBHOOK MIDTRANS ERROR:", error);
       return res.status(500).json({
         success: false,
         message: error.message,
