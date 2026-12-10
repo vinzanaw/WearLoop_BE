@@ -1,7 +1,12 @@
+
 import { Request, Response } from "express";
 import { createHash, timingSafeEqual } from "crypto";
 import { db } from "../../config/db";
-import { ordersTable, productsTable, paymentsTable } from "../../config/schema";
+import {
+  ordersTable,
+  productsTable,
+  paymentsTable,
+} from "../../config/schema";
 import { and, eq, sql } from "drizzle-orm";
 
 export class PaymentController {
@@ -10,8 +15,10 @@ export class PaymentController {
 
     if (paymentType === "bank_transfer") {
       const bank = body.va_numbers?.[0]?.bank || body.bank;
+
       if (bank) return `${bank.toUpperCase()} Virtual Account`;
       if (body.permata_va_number) return "Permata Virtual Account";
+
       return "Bank Transfer";
     }
 
@@ -30,63 +37,53 @@ export class PaymentController {
   }
 
   private verifySignature(body: any): boolean {
-    // 1. TAMBAHKAN .trim() UNTUK MEMBUANG SPASI/ENTER TAK TERLIHAT
-    const serverKey = process.env.MIDTRANS_SERVER_KEY?.trim();
+    const signatureSecretKey =
+      process.env.MIDTRANS_SIGNATURE_SECRET_KEY?.trim();
 
     if (
-      !serverKey ||
-      !body ||
-      !body.order_id ||
-      !body.status_code ||
-      !body.gross_amount ||
-      !body.signature_key
+      !signatureSecretKey ||
+      !body?.order_id ||
+      body?.status_code == null ||
+      body?.gross_amount == null ||
+      !body?.signature_key
     ) {
-      console.log("❌ VERIFIKASI GAGAL: Ada data yang kosong (Server Key / Body / Signature)");
+      console.log("❌ Data verifikasi signature tidak lengkap");
       return false;
     }
 
-    // 2. TAMPILKAN POTONGAN KEY UNTUK DICEK MANUAL
-    console.log("=========================================");
-    console.log("🔑 Key Awal :", serverKey.substring(0, 10));
-    console.log("🔑 Key Akhir:", serverKey.substring(serverKey.length - 5));
-    console.log("=========================================");
+    const rawString =
+      String(body.order_id) +
+      String(body.status_code) +
+      String(body.gross_amount) +
+      signatureSecretKey;
+
+    const expectedSignature = createHash("sha512")
+      .update(rawString)
+      .digest();
 
     const receivedSignature = String(body.signature_key);
-    if (!/^[a-fA-F0-9]{128}$/.test(receivedSignature)) return false;
+
+    if (!/^[a-fA-F0-9]{128}$/.test(receivedSignature)) {
+      console.log("❌ Format signature tidak valid");
+      return false;
+    }
+
     const receivedBuffer = Buffer.from(receivedSignature, "hex");
 
-    // SKENARIO 1: Format asli dari Midtrans (biasanya ada .00 di akhir)
-    const rawString1 = body.order_id + body.status_code + body.gross_amount + serverKey;
-    let signature1 = createHash("sha512").update(rawString1).digest("hex");
-    if (signature1 === receivedSignature) {
-      console.log("✅ COCOK di Skenario 1 (dengan .00)");
-      return true;
-    }
+    const isValid = timingSafeEqual(
+      expectedSignature,
+      receivedBuffer
+    );
 
-    // SKENARIO 2: Mengantisipasi bug Midtrans yang menghilangkan .00 saat hash
-    const grossAmountString = String(body.gross_amount);
-    if (grossAmountString.endsWith(".00")) {
-      const rawString2 = body.order_id + body.status_code + grossAmountString.replace(".00", "") + serverKey;
-      let signature2 = createHash("sha512").update(rawString2).digest("hex");
-      if (signature2 === receivedSignature) {
-        console.log("✅ COCOK di Skenario 2 (tanpa .00)");
-        return true;
-      }
-    }
+    console.log(
+      isValid
+        ? "✅ SIGNATURE MIDTRANS VALID"
+        : "❌ SIGNATURE MIDTRANS TIDAK VALID"
+    );
 
-    // SKENARIO 3: Mengubah format string ke float murni
-    const rawString3 = body.order_id + body.status_code + parseFloat(grossAmountString).toString() + serverKey;
-    let signature3 = createHash("sha512").update(rawString3).digest("hex");
-    if (signature3 === receivedSignature) {
-      console.log("✅ COCOK di Skenario 3 (parseFloat)");
-      return true;
-    }
-
-    console.log("❌ SEMUA SKENARIO GAGAL. PASTIKAN SERVER KEY DI VERCEL SAMA DENGAN DI MIDTRANS.");
-    return false;
+    return isValid;
   }
 
-  // WEBHOOK MIDTRANS
   handleWebhook = async (req: Request, res: Response) => {
     try {
       const body = req.body;
@@ -95,7 +92,6 @@ export class PaymentController {
       console.log("Order ID:", body?.order_id);
       console.log("Status Transaksi:", body?.transaction_status);
 
-      // 0. PENGAMAN: Cek jika body kosong (mencegah Error 500)
       if (!body || !body.order_id) {
         return res.status(400).json({
           success: false,
@@ -103,33 +99,38 @@ export class PaymentController {
         });
       }
 
-      const { order_id, transaction_status, fraud_status } = body;
+      const {
+        order_id,
+        transaction_status,
+        fraud_status,
+      } = body;
 
-      // 1. Verifikasi signature dari Midtrans
       if (!this.verifySignature(body)) {
         return res.status(401).json({
           success: false,
           message: "Signature Midtrans tidak valid",
         });
       }
+
       console.log("✅ Signature Valid!");
 
-      // 2. Cari pembayaran
-      const [payment] = await db.select()
+      const [payment] = await db
+        .select()
         .from(paymentsTable)
         .where(eq(paymentsTable.paymentGatewayRef, order_id))
         .limit(1);
 
       if (!payment) {
-        console.log(`❌ Payment dengan ref ${order_id} TIDAK DITEMUKAN di database.`);
+        console.log(`❌ Payment dengan ref ${order_id} tidak ditemukan`);
+
         return res.status(404).json({
           success: false,
           message: "Pembayaran tidak ditemukan",
         });
       }
 
-      // 3. Cari pesanan
-      const [order] = await db.select()
+      const [order] = await db
+        .select()
         .from(ordersTable)
         .where(eq(ordersTable.id, payment.orderId))
         .limit(1);
@@ -148,7 +149,6 @@ export class PaymentController {
         });
       }
 
-      // 4. Jangan mengubah pembayaran yang sudah lunas
       if (payment.status === "Lunas") {
         return res.status(200).json({
           success: true,
@@ -156,31 +156,34 @@ export class PaymentController {
         });
       }
 
-      // 5. Ambil nama metode pembayaran
-      const paymentType = this.getPaymentType(body);
-
-      // 6. Pastikan nominal notifikasi sesuai nominal pesanan
       const notificationAmount = Number(body.gross_amount);
       const savedAmount = Number(payment.amount);
 
       if (
         !Number.isFinite(notificationAmount) ||
+        !Number.isFinite(savedAmount) ||
         Math.round(notificationAmount) !== Math.round(savedAmount)
       ) {
-        console.log(`❌ Nominal tidak sesuai. Notif: ${notificationAmount}, DB: ${savedAmount}`);
+        console.log(
+          `❌ Nominal tidak sesuai. Notif: ${notificationAmount}, DB: ${savedAmount}`
+        );
+
         return res.status(400).json({
           success: false,
           message: "Nominal pembayaran tidak sesuai",
         });
       }
 
-      // Simpan metode pembayaran yang dikirim Midtrans
-      await db.update(paymentsTable)
+      const paymentType = this.getPaymentType(body);
+
+      await db
+        .update(paymentsTable)
         .set({ paymentType })
         .where(eq(paymentsTable.id, payment.id));
 
-      // 7. Pembayaran berhasil
-      const isSuccess = transaction_status === "settlement" || transaction_status === "capture";
+      const isSuccess =
+        transaction_status === "settlement" ||
+        transaction_status === "capture";
 
       if (isSuccess) {
         if (fraud_status && fraud_status !== "accept") {
@@ -191,7 +194,8 @@ export class PaymentController {
         }
 
         await db.transaction(async (tx) => {
-          await tx.update(paymentsTable)
+          await tx
+            .update(paymentsTable)
             .set({
               status: "Lunas",
               paymentType,
@@ -199,15 +203,21 @@ export class PaymentController {
             })
             .where(eq(paymentsTable.id, payment.id));
 
-          await tx.update(ordersTable)
-            .set({ status: "Diproses" })
-            .where(and(
-              eq(ordersTable.id, order.id),
-              eq(ordersTable.status, "Menunggu")
-            ));
+          await tx
+            .update(ordersTable)
+            .set({
+              status: "Diproses",
+            })
+            .where(
+              and(
+                eq(ordersTable.id, order.id),
+                eq(ordersTable.status, "Menunggu")
+              )
+            );
         });
 
         console.log("✅ SUKSES! Database berhasil diupdate: Lunas & Diproses");
+
         return res.status(200).json({
           success: true,
           message: "Pembayaran berhasil",
@@ -215,27 +225,36 @@ export class PaymentController {
         });
       }
 
-      // 8. Pembayaran gagal atau kedaluwarsa
       if (["cancel", "deny", "expire"].includes(transaction_status)) {
         await db.transaction(async (tx) => {
-          const paymentStatus = transaction_status === "expire" ? "Kedaluwarsa" : "Gagal";
+          const paymentStatus =
+            transaction_status === "expire"
+              ? "Kedaluwarsa"
+              : "Gagal";
 
-          await tx.update(paymentsTable)
+          await tx
+            .update(paymentsTable)
             .set({
               status: paymentStatus,
               paymentType,
             })
             .where(eq(paymentsTable.id, payment.id));
 
-          const result = await tx.update(ordersTable)
-            .set({ status: "Dibatalkan" })
-            .where(and(
-              eq(ordersTable.id, order.id),
-              eq(ordersTable.status, "Menunggu")
-            ));
+          const result = await tx
+            .update(ordersTable)
+            .set({
+              status: "Dibatalkan",
+            })
+            .where(
+              and(
+                eq(ordersTable.id, order.id),
+                eq(ordersTable.status, "Menunggu")
+              )
+            );
 
           if (result[0].affectedRows > 0) {
-            await tx.update(productsTable)
+            await tx
+              .update(productsTable)
               .set({
                 stock: sql`${productsTable.stock} + 1`,
                 status: "Tersedia",
@@ -253,13 +272,15 @@ export class PaymentController {
       return res.status(200).json({
         success: true,
         message: "Notifikasi diterima",
+        status: transaction_status,
       });
 
     } catch (error: any) {
       console.error("❌ WEBHOOK MIDTRANS ERROR:", error);
+
       return res.status(500).json({
         success: false,
-        message: error.message,
+        message: error.message || "Internal Server Error",
       });
     }
   };
