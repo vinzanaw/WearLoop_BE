@@ -1,72 +1,244 @@
 import { Request, Response } from "express";
+import { createHash, timingSafeEqual } from "crypto";
 import { db } from "../../config/db";
 import { ordersTable, productsTable, paymentsTable } from "../../config/schema";
 import { and, eq, sql } from "drizzle-orm";
 
 export class PaymentController {
+  private getPaymentType(body: any): string {
+    const paymentType = body.payment_type?.toLowerCase();
+
+    if (paymentType === "bank_transfer") {
+      const bank = body.va_numbers?.[0]?.bank || body.bank;
+
+      if (bank) {
+        return `${bank.toUpperCase()} Virtual Account`;
+      }
+
+      if (body.permata_va_number) {
+        return "Permata Virtual Account";
+      }
+
+      return "Bank Transfer";
+    }
+
+    if (paymentType === "echannel") return "Mandiri Bill";
+    if (paymentType === "gopay") return "GoPay";
+    if (paymentType === "qris") return "QRIS";
+    if (paymentType === "shopeepay") return "ShopeePay";
+    if (paymentType === "cstore") return body.store || "Convenience Store";
+    if (paymentType === "credit_card") return "Credit Card";
+    if (paymentType === "akulaku") return "Akulaku";
+    if (paymentType === "dana") return "DANA";
+
+    return paymentType
+      ? paymentType.replace(/_/g, " ").replace(/\b\w/g, (char: string) => char.toUpperCase())
+      : "Digital";
+  }
+
+  private verifySignature(body: any): boolean {
+    const serverKey = process.env.MIDTRANS_SERVER_KEY;
+
+    if (
+      !serverKey ||
+      !body.order_id ||
+      !body.status_code ||
+      !body.gross_amount ||
+      !body.signature_key
+    ) {
+      return false;
+    }
+
+    const signature = createHash("sha512")
+      .update(
+        body.order_id +
+        body.status_code +
+        body.gross_amount +
+        serverKey
+      )
+      .digest("hex");
+
+    const receivedSignature = String(body.signature_key);
+
+    if (!/^[a-fA-F0-9]{128}$/.test(receivedSignature)) {
+      return false;
+    }
+
+    const receivedBuffer = Buffer.from(receivedSignature, "hex");
+    const calculatedBuffer = Buffer.from(signature, "hex");
+
+    return timingSafeEqual(calculatedBuffer, receivedBuffer);
+  }
 
   // WEBHOOK MIDTRANS
   handleWebhook = async (req: Request, res: Response) => {
     try {
-      const { order_id, transaction_status, fraud_status } = req.body;
+      const body = req.body;
 
-      // 1. Cari data Payment berdasarkan paymentGatewayRef
-      const [payment] = await db.select().from(paymentsTable)
-        .where(eq(paymentsTable.paymentGatewayRef, order_id)).limit(1);
+      const {
+        order_id,
+        transaction_status,
+        fraud_status,
+      } = body;
 
-      if (!payment) return res.status(404).json({ message: "Pembayaran tidak ditemukan" });
-      if (payment.status === "Lunas") return res.status(200).json({ message: "Sudah lunas" });
-
-      // 2. Cari data Order
-      const [order] = await db.select().from(ordersTable)
-        .where(eq(ordersTable.id, payment.orderId)).limit(1);
-
-      if (!order || order.status === "Dibatalkan") {
-        return res.status(200).json({ message: "Pesanan sudah dibatalkan" });
+      // 1. Verifikasi signature dari Midtrans
+      if (!this.verifySignature(body)) {
+        return res.status(401).json({
+          success: false,
+          message: "Signature Midtrans tidak valid",
+        });
       }
 
-      // 3. Logika Update Status Pembayaran
-      if (transaction_status === "capture" || transaction_status === "settlement") {
-        if (fraud_status === "challenge") return res.status(200).json({ message: "Ditahan sistem" });
+      // 2. Cari pembayaran
+      const [payment] = await db.select()
+        .from(paymentsTable)
+        .where(eq(paymentsTable.paymentGatewayRef, order_id))
+        .limit(1);
+
+      if (!payment) {
+        return res.status(404).json({
+          success: false,
+          message: "Pembayaran tidak ditemukan",
+        });
+      }
+
+      // 3. Cari pesanan
+      const [order] = await db.select()
+        .from(ordersTable)
+        .where(eq(ordersTable.id, payment.orderId))
+        .limit(1);
+
+      if (!order) {
+        return res.status(404).json({
+          success: false,
+          message: "Pesanan tidak ditemukan",
+        });
+      }
+
+      if (order.status === "Dibatalkan") {
+        return res.status(200).json({
+          success: true,
+          message: "Pesanan sudah dibatalkan",
+        });
+      }
+
+      // 4. Jangan mengubah pembayaran yang sudah lunas
+      if (payment.status === "Lunas") {
+        return res.status(200).json({
+          success: true,
+          message: "Pembayaran sudah lunas",
+        });
+      }
+
+      // 5. Ambil nama metode pembayaran
+      const paymentType = this.getPaymentType(body);
+
+      // 6. Pastikan nominal notifikasi sesuai nominal pesanan
+      const notificationAmount = Number(body.gross_amount);
+      const savedAmount = Number(payment.amount);
+
+      if (
+        !Number.isFinite(notificationAmount) ||
+        Math.round(notificationAmount) !== Math.round(savedAmount)
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Nominal pembayaran tidak sesuai",
+        });
+      }
+
+      // Simpan metode pembayaran yang dikirim Midtrans
+      await db.update(paymentsTable)
+        .set({ paymentType })
+        .where(eq(paymentsTable.id, payment.id));
+
+      // 7. Pembayaran berhasil
+      const isSuccess =
+        transaction_status === "settlement" ||
+        transaction_status === "capture";
+
+      if (isSuccess) {
+        if (fraud_status && fraud_status !== "accept") {
+          return res.status(200).json({
+            success: true,
+            message: "Pembayaran masih dalam pemeriksaan",
+          });
+        }
 
         await db.transaction(async (tx) => {
-          // Update Payment jadi Lunas
-          await tx.update(paymentsTable).set({ status: "Lunas", paidAt: new Date() })
+          await tx.update(paymentsTable)
+            .set({
+              status: "Lunas",
+              paymentType,
+              paidAt: new Date(),
+            })
             .where(eq(paymentsTable.id, payment.id));
 
-          // Update Order jadi Diproses (Siap dikirim penjual)
-          await tx.update(ordersTable).set({ status: "Diproses" })
-            .where(and(eq(ordersTable.id, order.id), eq(ordersTable.status, "Menunggu")));
+          await tx.update(ordersTable)
+            .set({ status: "Diproses" })
+            .where(and(
+              eq(ordersTable.id, order.id),
+              eq(ordersTable.status, "Menunggu")
+            ));
         });
 
-        return res.status(200).json({ message: "Pembayaran berhasil" });
+        return res.status(200).json({
+          success: true,
+          message: "Pembayaran berhasil",
+          paymentType,
+        });
       }
 
-      // Jika gagal / kedaluwarsa
+      // 8. Pembayaran gagal atau kedaluwarsa
       if (["cancel", "deny", "expire"].includes(transaction_status)) {
         await db.transaction(async (tx) => {
-          await tx.update(paymentsTable).set({ status: "Kedaluwarsa" })
+          const paymentStatus =
+            transaction_status === "expire"
+              ? "Kedaluwarsa"
+              : "Gagal";
+
+          await tx.update(paymentsTable)
+            .set({
+              status: paymentStatus,
+              paymentType,
+            })
             .where(eq(paymentsTable.id, payment.id));
 
-          const result = await tx.update(ordersTable).set({ status: "Dibatalkan" })
-            .where(and(eq(ordersTable.id, order.id), eq(ordersTable.status, "Menunggu")));
+          const result = await tx.update(ordersTable)
+            .set({ status: "Dibatalkan" })
+            .where(and(
+              eq(ordersTable.id, order.id),
+              eq(ordersTable.status, "Menunggu")
+            ));
 
-          // Kembalikan Stok Barang
           if (result[0].affectedRows > 0) {
-            await tx.update(productsTable).set({
-              stock: sql`${productsTable.stock} + 1`,
-              status: "Tersedia",
-            }).where(eq(productsTable.id, order.productId));
+            await tx.update(productsTable)
+              .set({
+                stock: sql`${productsTable.stock} + 1`,
+                status: "Tersedia",
+              })
+              .where(eq(productsTable.id, order.productId));
           }
         });
 
-        return res.status(200).json({ message: "Pesanan dibatalkan karena pembayaran gagal" });
+        return res.status(200).json({
+          success: true,
+          message: "Pembayaran gagal atau kedaluwarsa",
+        });
       }
 
-      return res.status(200).json({ message: "Diterima" });
+      return res.status(200).json({
+        success: true,
+        message: "Notifikasi diterima",
+      });
 
     } catch (error: any) {
-      return res.status(500).json({ message: error.message });
+      console.error("Webhook Midtrans Error:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: error.message,
+      });
     }
   };
 }

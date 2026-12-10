@@ -1,0 +1,1 @@
+ALTER TABLE `payments` ADD `payment_type` varchar(100);
